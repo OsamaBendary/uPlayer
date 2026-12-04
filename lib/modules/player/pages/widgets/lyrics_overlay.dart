@@ -6,8 +6,9 @@ import 'package:u_player/core/services/player/playback_controller.dart';
 /// Sits inside the same Stack as the album artwork on the player screen,
 /// covering it when the lyrics button is toggled on. Fetches lyrics for
 /// the current song once (cached per song id for the widget's lifetime)
-/// and, if they're synced, highlights + auto-scrolls to the current line
-/// as playback position advances.
+/// and, if they're synced, highlights + auto-scrolls to the current line.
+/// Enhanced LRC sources also get word-level (karaoke) highlighting, and
+/// tapping a line seeks playback to it.
 class LyricsOverlay extends StatefulWidget {
   final SongModel song;
   final BorderRadius borderRadius;
@@ -61,6 +62,7 @@ class _LyricsOverlayState extends State<LyricsOverlay> {
       artist: widget.song.artist ?? 'Unknown Artist',
       album: widget.song.album,
       duration: duration,
+      filePath: widget.song.data,
     );
 
     if (!mounted) return;
@@ -84,6 +86,10 @@ class _LyricsOverlayState extends State<LyricsOverlay> {
       duration: const Duration(milliseconds: 300),
       curve: Curves.easeOut,
     );
+  }
+
+  void _seekTo(Duration position) {
+    PlaybackController.instance.audioPlayer.seek(position);
   }
 
   @override
@@ -133,32 +139,67 @@ class _LyricsOverlayState extends State<LyricsOverlay> {
         stream: PlaybackController.instance.audioPlayer.positionStream,
         builder: (context, snapshot) {
           final position = snapshot.data ?? Duration.zero;
-          int activeIndex = 0;
-          for (int i = 0; i < lines.length; i++) {
+          var activeIndex = -1;
+          for (var i = 0; i < lines.length; i++) {
             if (lines[i].time <= position) {
               activeIndex = i;
             } else {
               break;
             }
           }
-          WidgetsBinding.instance.addPostFrameCallback((_) => _maybeAutoScroll(activeIndex, lines));
+          if (activeIndex >= 0) {
+            WidgetsBinding.instance
+                .addPostFrameCallback((_) => _maybeAutoScroll(activeIndex, lines));
+          }
 
           return ListView.builder(
             controller: _scrollController,
             padding: const EdgeInsets.symmetric(vertical: 100, horizontal: 24),
             itemCount: lines.length,
             itemBuilder: (context, index) {
+              final line = lines[index];
               final isActive = index == activeIndex;
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 6),
-                child: Text(
-                  lines[index].text,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: isActive ? Colors.white : Colors.white38,
-                    fontSize: isActive ? 18 : 15,
-                    fontWeight: isActive ? FontWeight.bold : FontWeight.normal,
-                  ),
+              final wordIndex = isActive ? line.wordIndexAt(position) : -1;
+
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _seekTo(line.time),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: isActive && line.hasWordTiming
+                      ? RichText(
+                          textAlign: TextAlign.center,
+                          text: TextSpan(
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                            ),
+                            children: [
+                              for (var w = 0; w < line.words.length; w++)
+                                TextSpan(
+                                  text: line.words[w].text,
+                                  style: TextStyle(
+                                    color: w < wordIndex
+                                        ? Colors.white70
+                                        : w == wordIndex
+                                            ? Colors.amberAccent
+                                            : Colors.white38,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          line.text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: isActive ? Colors.white : Colors.white38,
+                            fontSize: isActive ? 18 : 15,
+                            fontWeight: isActive
+                                ? FontWeight.bold
+                                : FontWeight.normal,
+                          ),
+                        ),
                 ),
               );
             },

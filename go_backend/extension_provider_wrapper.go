@@ -100,6 +100,10 @@ func callExtension[T any](p *extensionProviderWrapper, opts extCallOpts, parse f
 	}
 
 	jsStartedAt := time.Now()
+	if p.extension.runtime != nil {
+		p.extension.runtime.setResolutionDeadline(jsStartedAt.Add(opts.timeout))
+		defer p.extension.runtime.clearResolutionDeadline()
+	}
 	result, err := runGojaCallWithTimeoutContextAndRecover(ctx, p.vm, func() (goja.Value, error) {
 		return opts.invoke(p.vm)
 	}, opts.timeout)
@@ -467,6 +471,10 @@ func (p *extensionProviderWrapper) EnrichTrackForItemID(track *ExtTrackMetadata,
 	}
 
 	jsStartedAt := time.Now()
+	if p.extension.runtime != nil {
+		p.extension.runtime.setResolutionDeadline(jsStartedAt.Add(DefaultJSTimeout))
+		defer p.extension.runtime.clearResolutionDeadline()
+	}
 	result, err := runGojaCallWithTimeoutAndRecover(p.vm, func() (goja.Value, error) {
 		return invokeExtensionMethod(p.vm, "enrichTrack", extensionTrackInput(track))
 	}, DefaultJSTimeout)
@@ -503,7 +511,7 @@ func (p *extensionProviderWrapper) EnrichTrackForItemID(track *ExtTrackMetadata,
 	return &enrichedTrack, nil
 }
 
-func (p *extensionProviderWrapper) CheckAvailabilityForItemID(isrc, trackName, artistName, spotifyID, deezerID, tidalID, qobuzID string, durationMS int, itemID string) (*ExtAvailabilityResult, error) {
+func (p *extensionProviderWrapper) CheckAvailabilityForItemID(isrc, trackName, artistName, spotifyID, deezerID, tidalID, qobuzID string, durationMS int, itemID string, hostTrack ...map[string]any) (*ExtAvailabilityResult, error) {
 	if !p.extension.Manifest.IsDownloadProvider() {
 		return nil, fmt.Errorf("extension '%s' is not a download provider", p.extension.ID)
 	}
@@ -517,6 +525,9 @@ func (p *extensionProviderWrapper) CheckAvailabilityForItemID(isrc, trackName, a
 		"tidal_id":    tidalID,
 		"qobuz_id":    qobuzID,
 		"duration_ms": durationMS,
+	}
+	if len(hostTrack) > 0 && len(hostTrack[0]) > 0 {
+		availabilityOptions["track"] = hostTrack[0]
 	}
 
 	return callExtension(p, extCallOpts{
@@ -562,7 +573,12 @@ const ExtDownloadTimeout = DownloadTimeout
 // Download is excluded from the shared callExtension helper: it runs in
 // an isolated VM/runtime (not p.vm/p.extension.VMMu) with a progress
 // callback, which the helper's lock+perf model doesn't cover.
-func (p *extensionProviderWrapper) Download(trackID, quality, outputPath, itemID string, onProgress func(percent int)) (*ExtDownloadResult, error) {
+//
+// The JS contract is download(trackID, quality, outputPath, onProgress,
+// options). Mornye injects the progress callback as the 4th argument and
+// passes an options object as the 5th; extensions use
+// options.preparedContext to reuse data resolved during checkAvailability.
+func (p *extensionProviderWrapper) Download(trackID, quality, outputPath, itemID string, preparedContext map[string]any, onProgress func(percent int)) (*ExtDownloadResult, error) {
 	if !p.extension.Manifest.IsDownloadProvider() {
 		return nil, fmt.Errorf("extension '%s' is not a download provider", p.extension.ID)
 	}
@@ -620,8 +636,18 @@ func (p *extensionProviderWrapper) Download(trackID, quality, outputPath, itemID
 	}
 
 	jsStartedAt := time.Now()
+	if runtime != nil {
+		runtime.setResolutionDeadline(jsStartedAt.Add(ExtDownloadTimeout))
+		defer runtime.clearResolutionDeadline()
+	}
+	downloadOptions := map[string]any{
+		"resolutionTimeoutMs": int64(60000),
+	}
+	if len(preparedContext) > 0 {
+		downloadOptions["preparedContext"] = preparedContext
+	}
 	result, err := runGojaCallWithTimeoutAndRecover(vm, func() (goja.Value, error) {
-		return invokeExtensionMethod(vm, "download", trackID, quality, outputPath, progressCallback)
+		return invokeExtensionMethod(vm, "download", trackID, quality, outputPath, progressCallback, downloadOptions)
 	}, ExtDownloadTimeout)
 	perf.recordJS(time.Since(jsStartedAt))
 	perf.recordPayload(result)

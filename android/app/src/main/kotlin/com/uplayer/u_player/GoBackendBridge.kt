@@ -30,9 +30,10 @@ class GoBackendBridge(private val context: Context) : MethodCallHandler {
         private const val GO_CLASS = "gobackend.Gobackend"
 
         // Reported to the Go extension system. Must be >= the highest
-        // min_app_version in the store (4.7.0) or manifest gates reject installs;
-        // "4.8.5" matches the SpotiFLAC mobile lineage this backend is forked from.
-        private const val APP_VERSION = "4.8.5"
+        // minAppVersion in the Mornye registry (currently 5.3.0) or manifest
+        // gates reject installs. This is the Mornye compatibility version, not
+        // uPlayer's own release version.
+        private const val APP_VERSION = "5.5.0"
 
         private var backendChannel: MethodChannel? = null
 

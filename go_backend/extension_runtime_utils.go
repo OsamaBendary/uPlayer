@@ -254,6 +254,10 @@ func (r *extensionRuntime) appUserAgent(call goja.FunctionCall) goja.Value {
 	return r.vm.ToValue(appUserAgent())
 }
 
+func (r *extensionRuntime) getResolutionRemainingMs(call goja.FunctionCall) goja.Value {
+	return r.vm.ToValue(r.resolutionRemainingMs())
+}
+
 func (r *extensionRuntime) sleep(call goja.FunctionCall) goja.Value {
 	if len(call.Arguments) < 1 {
 		return r.vm.ToValue(true)

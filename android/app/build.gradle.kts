@@ -24,6 +24,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Temporary side-by-side test id so this build can be installed
+            // alongside an existing differently-signed uPlayer install.
+            applicationIdSuffix = ".test"
+        }
         release {
             signingConfig = signingConfigs.getByName("debug")
         }

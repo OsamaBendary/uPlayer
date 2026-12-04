@@ -37,7 +37,7 @@ func readExtensionHTTPResponseBody(resp *http.Response) ([]byte, error) {
 
 func setDefaultExtensionUA(req *http.Request) {
 	if req.Header.Get("User-Agent") == "" {
-		req.Header.Set("User-Agent", "Spotiflac-Extension/1.0")
+		req.Header.Set("User-Agent", "Mornye-Extension/1.0")
 	}
 }
 

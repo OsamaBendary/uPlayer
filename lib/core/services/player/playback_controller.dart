@@ -9,6 +9,7 @@ import 'package:on_audio_query/on_audio_query.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:audio_waveforms/audio_waveforms.dart' hide PlayerState;
 import 'package:u_player/core/services/access_to_files/access_service.dart';
+import 'package:u_player/core/services/listening_stats/listening_stats_service.dart';
 import 'package:u_player/core/services/play_count/play_count_service.dart';
 import 'package:u_player/core/services/playback_state/playback_state_service.dart';
 
@@ -19,21 +20,42 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
   final LocalAudioRepository _audioRepository = LocalAudioRepository();
   final PlayCountService _playCountService = PlayCountService();
+  final ListeningStatsService _listeningStats = ListeningStatsService.instance;
   final PlaybackStateService _playbackStateService = PlaybackStateService();
   final AudioPlayer audioPlayer = AudioPlayer();
-  final OnAudioQuery _audioQuery = OnAudioQuery();
 
   // Cached per album (falling back to per-song for tracks with no album),
   // so a library of thousands of songs only decodes artwork once per
   // unique album instead of once per track. Null value = "checked, no art".
   final Map<int, String?> _artworkUriCache = {};
 
-  // Guards the queue rebuild that pushes lazily-resolved artwork into the
-  // notification's MediaItem tag (see _rebuildCurrentQueuePreservingPlayback).
+  // Guards the queue rebuild that applies explicit queue edits. Never used for
+  // artwork: rebuilding the source mid-track was the cause of songs stopping
+  // on their own.
   bool _isRebuildingQueue = false;
   // Set while a rebuild is in flight so the next mutation (add/remove) is
   // re-applied instead of being silently dropped by the guard above.
   bool _rebuildPending = false;
+
+  // Library refreshes that arrived while a track was playing are deferred
+  // until playback pauses, so downloading/tagging never interrupts a song.
+  bool _pendingLibraryRefresh = false;
+
+  // Bounded error recovery: skip a failing source a few times, then stop
+  // instead of spinning through the whole queue.
+  int _consecutivePlaybackErrors = 0;
+  bool _handlingPlaybackError = false;
+
+  // Stall watchdog: some corrupt files freeze the decoder without raising an
+  // error (the position only creeps ~1ms per second while the state flips
+  // between PLAYING and BUFFERING). Every [_stallWindow] we compare the
+  // position with the one at the start of the window; a healthy track
+  // advances ~10s, a frozen one almost nothing.
+  Timer? _stallTimer;
+  Duration _stallAnchorPos = Duration.zero;
+  DateTime _stallAnchorAt = DateTime.now();
+  static const Duration _stallWindow = Duration(seconds: 10);
+  static const Duration _stallMinProgress = Duration(seconds: 3);
 
   Timer? _stateSaveTimer;
   static const Duration _stateSaveInterval = Duration(seconds: 5);
@@ -47,6 +69,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
   final Map<int, List<double>> waveformCache = {};
   int? waveformLoadingId;
+  int _waveformGeneration = 0;
 
   final Map<int, int> playCounts = {};
 
@@ -57,6 +80,8 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
   Duration? sleepTimerDuration;
   int? _trackedSongId;
   bool _hasCountedCurrentPlayback = false;
+  int? _listeningSongId;
+  Duration? _lastListeningPosition;
 
   Future<void>? _initFuture;
   bool _listenersAttached = false;
@@ -78,6 +103,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       songs = loaded;
       queue = List.from(loaded);
       queueIsWholeLibrary = true;
+      await _listeningStats.seedLegacyIfNeeded(songs);
 
       if (loaded.isNotEmpty) {
         var initialIndex = 0;
@@ -112,11 +138,18 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
             currentIndex = index;
             _trackedSongId = null;
             _hasCountedCurrentPlayback = false;
+            _listeningSongId = null;
+            _lastListeningPosition = null;
+            _resetStallWindow();
             _loadWaveformFor(queue[index]);
             _persistPlaybackState();
-            unawaited(_resolveAndPushArtwork(queue[index]));
             notifyListeners();
           }
+        });
+
+        audioPlayer.errorStream.listen((error) {
+          debugPrint('[PlaybackController] playback error: $error');
+          unawaited(_handlePlaybackError(error));
         });
 
         audioPlayer.playerStateStream.listen((state) {
@@ -126,12 +159,31 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
             notifyListeners();
           } else if (!state.playing) {
             _persistPlaybackState();
+            if (_pendingLibraryRefresh) {
+              _pendingLibraryRefresh = false;
+              unawaited(_applyLibraryRefresh());
+            }
           }
         });
 
         audioPlayer.positionStream.listen((position) {
           final song = currentSong;
           if (song == null) return;
+
+          // Accumulate real listening time from small position deltas. Jumps
+          // (seeks, restarts, source rebuilds) are ignored.
+          final previous = _listeningSongId == song.id
+              ? _lastListeningPosition
+              : null;
+          if (previous != null && audioPlayer.playing) {
+            final delta = position - previous;
+            if (delta > Duration.zero &&
+                delta <= const Duration(seconds: 2)) {
+              _listeningStats.recordListened(song.id, delta.inMilliseconds);
+            }
+          }
+          _listeningSongId = song.id;
+          _lastListeningPosition = position;
 
           if (_trackedSongId != song.id) {
             _trackedSongId = song.id;
@@ -140,6 +192,12 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
           if (_hasCountedCurrentPlayback && position.inSeconds < 2) {
             _hasCountedCurrentPlayback = false;
+          }
+
+          // A source that has been playing for a few seconds is healthy again;
+          // give the next failure a fresh retry budget.
+          if (position.inSeconds >= 2 && _consecutivePlaybackErrors != 0) {
+            _consecutivePlaybackErrors = 0;
           }
 
           if (_hasCountedCurrentPlayback) return;
@@ -155,6 +213,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       _startStateSaveTimer();
+      _startStallWatchdog();
       WidgetsBinding.instance.addObserver(this);
     } catch (e) {
       debugPrint('[PlaybackController] Initialization error: $e');
@@ -171,6 +230,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
       _persistPlaybackState();
+      unawaited(_listeningStats.flush());
     }
   }
 
@@ -179,24 +239,19 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       final loaded = await _audioRepository.fetchLocalSongs();
       songs = loaded;
 
-      if (queueIsWholeLibrary) {
-        final playing = currentSong;
-        final position = audioPlayer.position;
-
-        queue = List.from(loaded);
-
-        if (loaded.isEmpty) {
-          currentIndex = 0;
-        } else {
-          final newIndex = playing != null ? queue.indexWhere((s) => s.id == playing.id) : 0;
-          currentIndex = newIndex == -1 ? 0 : newIndex;
-          await audioPlayer.setAudioSource(
-            await _createPlaylist(queue, initialIndex: currentIndex),
-            initialIndex: currentIndex,
-            initialPosition: position,
-          );
-        }
+      if (!queueIsWholeLibrary) {
+        notifyListeners();
+        return;
       }
+
+      // Never rebuild the player source while a track is playing: that was
+      // the mid-song stop bug. Apply the refresh once playback pauses.
+      if (audioPlayer.playing) {
+        _pendingLibraryRefresh = true;
+        notifyListeners();
+        return;
+      }
+      await _applyLibraryRefresh();
     } catch (e) {
       debugPrint('[PlaybackController] refreshLibrary error: $e');
     } finally {
@@ -204,75 +259,48 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Resolves a stable local file:// URI for a song's album art, decoding
-  /// and caching it on first use. Cached by album id so every track on the
-  /// same album reuses one decode + one file. Returns null if the track
-  /// has no art (not an error — plenty of tracks genuinely don't).
-  Future<String?> _resolveArtworkUri(SongModel song) async {
-    final cacheKey = song.albumId ?? song.id;
-    if (_artworkUriCache.containsKey(cacheKey)) {
-      return _artworkUriCache[cacheKey];
+  Future<void> _applyLibraryRefresh() async {
+    if (!queueIsWholeLibrary) return;
+    final playing = currentSong;
+    final position = audioPlayer.position;
+    final wasPlaying = audioPlayer.playing;
+
+    queue = List.from(songs);
+    if (queue.isEmpty) {
+      currentIndex = 0;
+      return;
     }
 
-    try {
-      final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/u_player_art_$cacheKey.jpg');
-
-      if (await file.exists() && await file.length() > 0) {
-        final uri = file.uri.toString();
-        _artworkUriCache[cacheKey] = uri;
-        return uri;
-      }
-
-      final bytes = await _audioQuery.queryArtwork(
-        song.id,
-        ArtworkType.AUDIO,
-        format: ArtworkFormat.JPEG,
-        size: 400,
-      );
-
-      if (bytes == null || bytes.isEmpty) {
-        _artworkUriCache[cacheKey] = null;
-        return null;
-      }
-
-      await file.writeAsBytes(bytes, flush: true);
-      final uri = file.uri.toString();
-      _artworkUriCache[cacheKey] = uri;
-      return uri;
-    } catch (e) {
-      debugPrint('ARTWORK FAILED for "${song.title}": $e');
-      _artworkUriCache[cacheKey] = null;
-      return null;
+    final newIndex = playing != null ? queue.indexWhere((s) => s.id == playing.id) : 0;
+    currentIndex = newIndex == -1 ? 0 : newIndex;
+    await audioPlayer.setAudioSource(
+      await _createPlaylist(queue, initialIndex: currentIndex),
+      initialIndex: currentIndex,
+      initialPosition: position,
+    );
+    _resetStallWindow();
+    if (wasPlaying) {
+      await audioPlayer.play();
     }
   }
 
-  Future<ConcatenatingAudioSource> _createPlaylist(List<SongModel> list, {int? initialIndex}) async {
-    // Only pre-resolve artwork for the initial track so startup is instant (< 50ms).
-    // Other tracks use cached artwork if available, or resolve lazily on playback.
-    String? initialArtUri;
-    if (initialIndex != null && initialIndex >= 0 && initialIndex < list.length) {
-      initialArtUri = await _resolveArtworkUri(list[initialIndex]);
+  /// MediaItem art URI for the notification/lock screen. Android's
+  /// audio_service only loads `content://` artwork, and the MediaStore album
+  /// art URI is available without decoding anything or touching the queue.
+  Uri? _artUriForSong(SongModel song) {
+    if (Platform.isAndroid && song.albumId != null && song.albumId! > 0) {
+      return Uri.parse(
+        'content://media/external/audio/albumart/${song.albumId}',
+      );
     }
+    final cached = _artworkUriCache[song.albumId ?? song.id];
+    return cached != null ? Uri.parse(cached) : null;
+  }
 
+  Future<ConcatenatingAudioSource> _createPlaylist(List<SongModel> list, {int? initialIndex}) async {
     return ConcatenatingAudioSource(
       useLazyPreparation: true,
-      children: List.generate(list.length, (i) {
-        final song = list[i];
-        if (i == initialIndex && initialArtUri != null) {
-          return AudioSource.uri(
-            Uri.file(song.data),
-            tag: MediaItem(
-              id: song.id.toString(),
-              title: song.title,
-              artist: song.artist == '<unknown>' ? 'Unknown Artist' : (song.artist ?? 'Unknown Artist'),
-              album: song.album == '<unknown>' ? 'Unknown Album' : (song.album ?? 'Unknown Album'),
-              artUri: Uri.parse(initialArtUri),
-            ),
-          );
-        }
-        return _audioSourceForSong(song);
-      }),
+      children: List.generate(list.length, (i) => _audioSourceForSong(list[i])),
     );
   }
 
@@ -301,6 +329,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       await _createPlaylist(queue, initialIndex: clampedStart),
       initialIndex: clampedStart,
     );
+    _resetStallWindow();
 
     if (wasShuffled) {
       await audioPlayer.shuffle();
@@ -326,7 +355,6 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
   // --- Queue management ---
 
   AudioSource _audioSourceForSong(SongModel song) {
-    final artUriString = _artworkUriCache[song.albumId ?? song.id];
     return AudioSource.uri(
       Uri.file(song.data),
       tag: MediaItem(
@@ -334,16 +362,14 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
         title: song.title,
         artist: song.artist == '<unknown>' ? 'Unknown Artist' : (song.artist ?? 'Unknown Artist'),
         album: song.album == '<unknown>' ? 'Unknown Album' : (song.album ?? 'Unknown Album'),
-        artUri: artUriString != null ? Uri.parse(artUriString) : null,
+        artUri: _artUriForSong(song),
       ),
     );
   }
 
-  /// Appends a song to the end of the current queue. When nothing is loaded
-  /// yet it starts playback with just this song. The player sequence is
-  /// rebuilt from `queue` (instead of incrementally appending to the audio
-  /// source) so the Dart queue and the player's playlist can never drift
-  /// apart — added songs always play when their turn comes.
+  /// Appends a song to the end of the current queue. Uses the player's
+  /// incremental `add` when possible so the currently-playing source is never
+  /// rebuilt (which could stop it mid-track).
   Future<void> addToQueue(SongModel song) async {
     await ensureInitialized();
     if (queue.isEmpty) {
@@ -352,17 +378,63 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
     }
     queue.add(song);
     queueIsWholeLibrary = false;
-    await _rebuildCurrentQueuePreservingPlayback();
+
+    final source = audioPlayer.audioSource;
+    if (source is ConcatenatingAudioSource) {
+      try {
+        await source.add(_audioSourceForSong(song));
+      } catch (e) {
+        debugPrint('[PlaybackController] incremental add failed: $e');
+        await _rebuildCurrentQueuePreservingPlayback();
+      }
+    } else {
+      await _rebuildCurrentQueuePreservingPlayback();
+    }
     notifyListeners();
   }
 
   /// Removes the song at [index] from the queue, keeping playback in sync.
-  /// The player sequence is rebuilt from `queue`, and when the removed song
-  /// was the one playing, playback continues with the next song instead of
-  /// stopping dead (removing the currently-playing source from a just_audio
-  /// playlist leaves the player idle).
+  /// Uses the player's incremental `removeAt` so other tracks keep playing;
+  /// when the removed song is the one playing, playback moves to the next
+  /// song instead of stopping dead.
   Future<void> removeFromQueue(int index) async {
     if (queue.isEmpty || index < 0 || index >= queue.length) return;
+
+    final source = audioPlayer.audioSource;
+    final canRemoveIncrementally =
+        source is ConcatenatingAudioSource && !isShuffleEnabled;
+
+    if (canRemoveIncrementally) {
+      final concatenating = source;
+      final wasPlaying = audioPlayer.playing;
+      final removingCurrent = index == currentIndex;
+      try {
+        if (removingCurrent && index + 1 < queue.length) {
+          // Move to the next source first so removing the current one does not
+          // leave the player idle.
+          await audioPlayer.seek(Duration.zero, index: index + 1);
+        }
+        await concatenating.removeAt(index);
+        queue.removeAt(index);
+        if (index < currentIndex) {
+          currentIndex--;
+        } else if (index == currentIndex && currentIndex >= queue.length) {
+          currentIndex = queue.isEmpty ? 0 : queue.length - 1;
+        }
+        if (queue.isEmpty) {
+          currentIndex = 0;
+          _trackedSongId = null;
+          await audioPlayer.stop();
+        } else if (removingCurrent && wasPlaying && !audioPlayer.playing) {
+          await audioPlayer.play();
+        }
+        queueIsWholeLibrary = false;
+        notifyListeners();
+        return;
+      } catch (e) {
+        debugPrint('[PlaybackController] incremental remove failed: $e');
+      }
+    }
 
     queue.removeAt(index);
 
@@ -395,6 +467,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
     currentIndex = index;
     try {
       await audioPlayer.seek(Duration.zero, index: index);
+      _resetStallWindow();
       if (!audioPlayer.playing) {
         await audioPlayer.play();
       }
@@ -438,6 +511,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> clearPlayCounts() async {
     await _playCountService.clearAll();
+    await _listeningStats.clearAll();
     playCounts.clear();
     notifyListeners();
   }
@@ -484,7 +558,6 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
         await repeatOneSong();
         break;
       case LoopMode.one:
-      default:
         await repeatOff();
         break;
     }
@@ -531,6 +604,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
     final playing = currentSong;
     final position = audioPlayer.position;
+    final wasPlaying = audioPlayer.playing;
 
     queue = List.from(songs);
     queueIsWholeLibrary = true;
@@ -543,25 +617,98 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       initialIndex: newIndex,
       initialPosition: position,
     );
-    await audioPlayer.play();
+    _resetStallWindow();
+    if (wasPlaying) {
+      await audioPlayer.play();
+    }
   }
 
-  /// Resolves the current track's artwork lazily and, if it wasn't embedded
-  /// in the MediaItem tag when the queue was built, rebuilds the queue so the
-  /// notification receives the artUri. At most once per album per session
-  /// (artwork is cached per album).
-  Future<void> _resolveAndPushArtwork(SongModel song) async {
-    final uri = await _resolveArtworkUri(song);
-    if (uri == null) return;
+  /// Recovers from a source-level playback error by skipping to the next
+  /// track, bounded so a broken library cannot spin forever. Without this a
+  /// single failed source left the player silently stopped.
+  Future<void> _handlePlaybackError(Object error) async {
+    if (_handlingPlaybackError || queue.isEmpty) return;
+    _handlingPlaybackError = true;
+    try {
+      _consecutivePlaybackErrors++;
+      if (_consecutivePlaybackErrors > 3) {
+        debugPrint(
+          '[PlaybackController] too many playback errors; pausing (last: $error)',
+        );
+        await audioPlayer.pause();
+        notifyListeners();
+        return;
+      }
 
-    final tag = audioPlayer.sequenceState.currentSource?.tag;
-    if (tag is MediaItem && tag.artUri != null) return;
+      final nextIndex = currentIndex + 1;
+      if (nextIndex >= queue.length) {
+        await audioPlayer.pause();
+        notifyListeners();
+        return;
+      }
 
-    await _rebuildCurrentQueuePreservingPlayback();
+      currentIndex = nextIndex;
+      await audioPlayer.seek(Duration.zero, index: nextIndex);
+      _resetStallWindow();
+      if (!audioPlayer.playing) {
+        await audioPlayer.play();
+      }
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[PlaybackController] error recovery failed: $e');
+    } finally {
+      _handlingPlaybackError = false;
+    }
   }
 
-  /// Rebuilds the queue with all currently-resolved artwork embedded in the
-  /// MediaItem tags, preserving playback position and play/shuffle state.
+  // --- Stall watchdog ---
+
+  void _resetStallWindow() {
+    _stallAnchorPos = audioPlayer.position;
+    _stallAnchorAt = DateTime.now();
+  }
+
+  void _startStallWatchdog() {
+    _stallTimer?.cancel();
+    _resetStallWindow();
+    _stallTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final state = audioPlayer.processingState;
+      final active = audioPlayer.playing &&
+          (state == ProcessingState.ready ||
+              state == ProcessingState.buffering);
+      final pos = audioPlayer.position;
+      final now = DateTime.now();
+
+      // Paused/idle: nothing to watch. Restart the window.
+      if (!active) {
+        _stallAnchorPos = pos;
+        _stallAnchorAt = now;
+        return;
+      }
+
+      if (now.difference(_stallAnchorAt) < _stallWindow) return;
+
+      final progressed = pos - _stallAnchorPos;
+      _stallAnchorPos = pos;
+      _stallAnchorAt = now;
+
+      // Negative progress means the user seeked backwards; not a stall.
+      if (progressed < Duration.zero) return;
+
+      if (progressed < _stallMinProgress) {
+        debugPrint(
+          '[PlaybackController] stalled at $pos '
+              '(advanced only ${progressed.inMilliseconds}ms in '
+              '${_stallWindow.inSeconds}s); skipping',
+        );
+        unawaited(_handlePlaybackError('stalled at $pos'));
+      }
+    });
+  }
+
+  /// Rebuilds the queue with the current sources, preserving playback
+  /// position and play/shuffle state. Used only for explicit queue edits that
+  /// cannot be expressed incrementally; artwork never triggers a rebuild.
   /// Re-entrant-safe: a rebuild requested while one is already running is
   /// re-applied right after, so concurrent add/remove operations always end
   /// with the player sequence matching `queue`.
@@ -590,6 +737,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
         initialIndex: currentIndex,
         initialPosition: position,
       );
+      _resetStallWindow();
 
       if (wasShuffled) {
         await audioPlayer.shuffle();
@@ -600,19 +748,12 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
         await audioPlayer.play();
       }
     } catch (e) {
-      debugPrint('[PlaybackController] artwork queue rebuild error: $e');
+      debugPrint('[PlaybackController] queue rebuild error: $e');
     } finally {
       _isRebuildingQueue = false;
       if (_rebuildPending) {
         _rebuildPending = false;
         unawaited(_rebuildCurrentQueuePreservingPlayback());
-      } else {
-        // Playback may have moved on while the rebuild was running; make sure
-        // the now-current track's artwork is pushed too.
-        final index = audioPlayer.currentIndex;
-        if (index != null && index >= 0 && index < queue.length) {
-          unawaited(_resolveAndPushArtwork(queue[index]));
-        }
       }
     }
   }
@@ -623,6 +764,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
     _stateSaveTimer?.cancel();
     _stateSaveTimer = Timer.periodic(_stateSaveInterval, (_) {
       _persistPlaybackState();
+      unawaited(_listeningStats.flush());
     });
   }
 
@@ -660,6 +802,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _loadWaveformFor(SongModel song) async {
     if (waveformCache.containsKey(song.id)) return;
+    final generation = ++_waveformGeneration;
 
     final file = File(song.data);
     final exists = await file.exists();
@@ -681,6 +824,7 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    if (generation != _waveformGeneration) return;
     waveformLoadingId = song.id;
     notifyListeners();
 
@@ -698,13 +842,17 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
 
       debugPrint('WAVEFORM DONE: "${song.title}" got ${data.length} samples');
 
+      // A newer track was selected while extraction was running; drop the
+      // stale result instead of notifying the UI with the wrong waveform.
+      if (generation != _waveformGeneration) return;
+
       waveformCache[song.id] = data;
       if (waveformLoadingId == song.id) waveformLoadingId = null;
       notifyListeners();
     } catch (e, st) {
       debugPrint('WAVEFORM FAILED: "${song.title}" — $e');
       debugPrint('$st');
-      if (waveformLoadingId == song.id) {
+      if (generation == _waveformGeneration && waveformLoadingId == song.id) {
         waveformLoadingId = null;
         notifyListeners();
       }
@@ -718,7 +866,9 @@ class PlaybackController extends ChangeNotifier with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _sleepTimer?.cancel();
     _stateSaveTimer?.cancel();
+    _stallTimer?.cancel();
     unawaited(_persistPlaybackState());
+    unawaited(_listeningStats.flush());
     audioPlayer.dispose();
     isPlayerScreenVisible.dispose();
     isMiniPlayerDismissed.dispose();

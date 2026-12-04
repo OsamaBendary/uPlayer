@@ -67,7 +67,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       builder: (context) => const AlertDialog(
         backgroundColor: Color(0xFF222222),
         title: Text('About uPlayer', style: TextStyle(color: Colors.white)),
-        content: Text('Version 2.0.0\nA beautiful music player for your local audio files.', style: TextStyle(color: Colors.white70)),
+        content: Text(
+          'Version 2.2.0\nMore than just a Music Player',
+          style: TextStyle(color: Colors.white70),
+        ),
       ),
     );
   }

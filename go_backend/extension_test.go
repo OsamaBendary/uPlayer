@@ -343,8 +343,8 @@ func TestExtensionRuntime_UtilityFunctions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("appUserAgent failed: %v", err)
 	}
-	if got := result.String(); got != "SpotiFLAC-Mobile/4.2.2" {
-		t.Fatalf("Expected appUserAgent SpotiFLAC-Mobile/4.2.2, got %q", got)
+	if got := result.String(); got != "Mornye/4.2.2" {
+		t.Fatalf("Expected appUserAgent Mornye/4.2.2, got %q", got)
 	}
 
 	result, err = vm.RunString(`utils.sleep(50)`)

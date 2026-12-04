@@ -23,6 +23,7 @@ class AlbumSongListScreen extends StatefulWidget {
   final int artworkSongId;
   final String heroArtTag;
   final String heroTitleTag;
+  final bool enableSorting;
 
   const AlbumSongListScreen._({
     required this.title,
@@ -31,6 +32,7 @@ class AlbumSongListScreen extends StatefulWidget {
     required this.artworkSongId,
     required this.heroArtTag,
     required this.heroTitleTag,
+    this.enableSorting = false,
   });
 
   factory AlbumSongListScreen({required AlbumGroup album}) {
@@ -53,6 +55,7 @@ class AlbumSongListScreen extends StatefulWidget {
     required int artworkSongId,
     required String heroArtTag,
     required String heroTitleTag,
+    bool enableSorting = false,
   }) {
     return AlbumSongListScreen._(
       title: title,
@@ -61,6 +64,7 @@ class AlbumSongListScreen extends StatefulWidget {
       artworkSongId: artworkSongId,
       heroArtTag: heroArtTag,
       heroTitleTag: heroTitleTag,
+      enableSorting: enableSorting,
     );
   }
 
@@ -71,11 +75,41 @@ class AlbumSongListScreen extends StatefulWidget {
 class _AlbumSongListScreenState extends State<AlbumSongListScreen> {
   late final Future<Uint8List?> _artworkFuture;
   late final bool _isSingleAlbum = _computeIsSingleAlbum();
+  late List<SongModel> _songs = List<SongModel>.from(widget.songs);
+  _SongSort _sort = _SongSort.defaultOrder;
 
   bool _computeIsSingleAlbum() {
     if (widget.songs.isEmpty) return true;
     final firstAlbumId = widget.songs.first.albumId;
     return widget.songs.every((s) => s.albumId == firstAlbumId);
+  }
+
+  void _applySort(_SongSort sort) {
+    final sorted = List<SongModel>.from(widget.songs);
+    switch (sort) {
+      case _SongSort.defaultOrder:
+        break;
+      case _SongSort.newestDownload:
+        sorted.sort((a, b) => (b.dateAdded ?? 0).compareTo(a.dateAdded ?? 0));
+        break;
+      case _SongSort.oldestDownload:
+        sorted.sort((a, b) => (a.dateAdded ?? 0).compareTo(b.dateAdded ?? 0));
+        break;
+      case _SongSort.title:
+        sorted.sort(
+          (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
+        );
+        break;
+      case _SongSort.artist:
+        sorted.sort((a, b) => (a.artist ?? '')
+            .toLowerCase()
+            .compareTo((b.artist ?? '').toLowerCase()));
+        break;
+    }
+    setState(() {
+      _sort = sort;
+      _songs = sorted;
+    });
   }
 
   @override
@@ -101,8 +135,8 @@ class _AlbumSongListScreenState extends State<AlbumSongListScreen> {
     // songs") in order, starting at the tapped track — instead of jumping
     // into the full device library, which is what made playback feel like
     // it was skipping to random albums before.
-    final startIndex = widget.songs.indexWhere((s) => s.id == song.id);
-    await PlaybackController.instance.playQueue(widget.songs, startIndex: startIndex == -1 ? 0 : startIndex);
+    final startIndex = _songs.indexWhere((s) => s.id == song.id);
+    await PlaybackController.instance.playQueue(_songs, startIndex: startIndex == -1 ? 0 : startIndex);
     if (!mounted) return;
     // Prevent opening a second PlayerScreen
     if (PlaybackController.instance.isPlayerScreenVisible.value) return;
@@ -147,16 +181,29 @@ class _AlbumSongListScreenState extends State<AlbumSongListScreen> {
                     future: _artworkFuture,
                     builder: (context, artworkSnapshot) {
                       final sharedArtwork = artworkSnapshot.data;
-                      return ListView.separated(
-                        padding: const EdgeInsets.only(left: 16, right: 16, top: 12, bottom: 160),
-                        itemCount: widget.songs.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 4),
-                        itemBuilder: (context, index) => _SongTile(
-                          song: widget.songs[index],
-                          sharedArtwork: sharedArtwork,
-                          usePerSongArtwork: !_isSingleAlbum,
-                          onTap: () => _playSong(widget.songs[index]),
-                        ),
+                      return Column(
+                        children: [
+                          if (widget.enableSorting) _buildSortBar(),
+                          Expanded(
+                            child: ListView.separated(
+                              padding: const EdgeInsets.only(
+                                left: 16,
+                                right: 16,
+                                top: 4,
+                                bottom: 160,
+                              ),
+                              itemCount: _songs.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(height: 4),
+                              itemBuilder: (context, index) => _SongTile(
+                                song: _songs[index],
+                                sharedArtwork: sharedArtwork,
+                                usePerSongArtwork: !_isSingleAlbum,
+                                onTap: () => _playSong(_songs[index]),
+                              ),
+                            ),
+                          ),
+                        ],
                       );
                     },
                   ),
@@ -168,6 +215,98 @@ class _AlbumSongListScreenState extends State<AlbumSongListScreen> {
       ),
     );
   }
+
+  Widget _buildSortBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+      child: Row(
+        children: [
+          const Icon(Icons.sort_rounded, color: Colors.white54, size: 16),
+          const SizedBox(width: 8),
+          const Text(
+            'Sort',
+            style: TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          const Spacer(),
+          PopupMenuButton<_SongSort>(
+            initialValue: _sort,
+            onSelected: _applySort,
+            color: const Color(0xFF1C1C22),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            itemBuilder: (context) => [
+              for (final option in _SongSort.values)
+                PopupMenuItem(
+                  value: option,
+                  child: Row(
+                    children: [
+                      Icon(
+                        option.icon,
+                        size: 16,
+                        color: option == _sort
+                            ? Colors.amberAccent
+                            : Colors.white54,
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        option.label,
+                        style: TextStyle(
+                          color: option == _sort
+                              ? Colors.amberAccent
+                              : Colors.white,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _sort.label,
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    color: Colors.white54,
+                    size: 16,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _SongSort {
+  defaultOrder('Default', Icons.queue_music_rounded),
+  newestDownload('Newest downloads', Icons.download_done_rounded),
+  oldestDownload('Oldest downloads', Icons.history_rounded),
+  title('Title A–Z', Icons.sort_by_alpha_rounded),
+  artist('Artist A–Z', Icons.person_rounded);
+
+  final String label;
+  final IconData icon;
+
+  const _SongSort(this.label, this.icon);
 }
 
 class _SongTile extends StatelessWidget {

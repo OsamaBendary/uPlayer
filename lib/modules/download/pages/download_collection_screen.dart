@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:u_player/core/services/download/download_service.dart';
+import 'package:u_player/core/services/download/downloaded_albums_service.dart';
 import 'package:u_player/core/services/extension/extension_service.dart';
 import 'package:u_player/core/utils/app_snackbar.dart';
 import 'package:u_player/modules/download/widgets/download_quality_picker.dart';
@@ -73,6 +74,20 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
       },
     );
 
+    final completed = _tracks
+        .where((track) => DownloadService().activeDownloads[track.id]?.isCompleted == true)
+        .length;
+    if (completed > 0) {
+      final first = _tracks.first;
+      await DownloadedAlbumsService.instance.recordTracks(
+        album: first.album.isNotEmpty ? first.album : widget.title,
+        artist: first.albumArtist ?? first.artist,
+        coverUrl: first.coverUrl ?? widget.coverUrl,
+        totalTracks: _tracks.length,
+        deltaTracks: completed,
+      );
+    }
+
     if (mounted) {
       setState(() => _isBatchDownloading = false);
       AppSnackBar.show('Downloaded ${_tracks.length} tracks to library!', context: context);
@@ -86,9 +101,11 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
     setState(() => _isBatchDownloading = true);
 
     final List<SearchResultTrack> allTracks = [];
+    final Map<String, List<SearchResultTrack>> tracksByRelease = {};
     for (final rel in _releases) {
       final tList = await ExtensionService().getAlbumTracks(rel.id, albumCoverUrl: rel.coverUrl);
       allTracks.addAll(tList);
+      tracksByRelease[rel.id] = tList;
     }
 
     await DownloadService().batchDownload(
@@ -98,6 +115,22 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
         if (mounted) setState(() {});
       },
     );
+
+    for (final rel in _releases) {
+      final tracks = tracksByRelease[rel.id] ?? const <SearchResultTrack>[];
+      final completed = tracks
+          .where((track) => DownloadService().activeDownloads[track.id]?.isCompleted == true)
+          .length;
+      if (completed > 0) {
+        await DownloadedAlbumsService.instance.recordTracks(
+          album: rel.name,
+          artist: rel.artist,
+          coverUrl: rel.coverUrl,
+          totalTracks: tracks.length,
+          deltaTracks: completed,
+        );
+      }
+    }
 
     if (mounted) {
       setState(() => _isBatchDownloading = false);
@@ -113,6 +146,46 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
     final mins = sec ~/ 60;
     final remainingSecs = (sec % 60).toString().padLeft(2, '0');
     return '$mins:$remainingSecs';
+  }
+
+  Future<void> _downloadTrack(
+    SearchResultTrack track,
+    DownloadQualityChoice quality,
+  ) async {
+    await DownloadService().startDownload(
+      trackId: track.id,
+      title: track.name,
+      artist: track.artist,
+      album: track.album,
+      albumArtist: track.albumArtist,
+      releaseDate: track.releaseDate,
+      downloadUrl: track.downloadUrl,
+      deezerTrackId: track.deezerTrackId,
+      coverUrl: track.coverUrl ?? widget.coverUrl,
+      trackNumber: track.trackNumber,
+      discNumber: track.discNumber,
+      totalTracks: track.totalTracks,
+      totalDiscs: track.totalDiscs,
+      releaseYear: track.releaseYear,
+      isrc: track.isrc,
+      composer: track.composer,
+      durationMs: track.durationMs,
+      qualityChoice: quality,
+      onProgressUpdate: () {
+        if (mounted) setState(() {});
+      },
+    );
+
+    if (DownloadService().activeDownloads[track.id]?.isCompleted == true) {
+      await DownloadedAlbumsService.instance.recordTracks(
+        album: track.album.isNotEmpty ? track.album : widget.title,
+        artist: track.albumArtist ?? track.artist,
+        coverUrl: track.coverUrl ?? widget.coverUrl,
+        totalTracks: track.totalTracks ?? _tracks.length,
+        deltaTracks: 1,
+      );
+    }
+    if (mounted) setState(() {});
   }
 
   @override
@@ -455,28 +528,7 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
                         );
                         if (quality == null) return;
                         DownloadService().activeDownloads.remove(track.id);
-                        DownloadService().startDownload(
-                          trackId: track.id,
-                          title: track.name,
-                          artist: track.artist,
-                          album: track.album,
-                          albumArtist: track.albumArtist,
-                          releaseDate: track.releaseDate,
-                          downloadUrl: track.downloadUrl,
-                          deezerTrackId: track.deezerTrackId,
-                          coverUrl: track.coverUrl ?? widget.coverUrl,
-                          trackNumber: track.trackNumber,
-                          discNumber: track.discNumber,
-                          totalTracks: track.totalTracks,
-                          totalDiscs: track.totalDiscs,
-                          releaseYear: track.releaseYear,
-                          isrc: track.isrc,
-                          composer: track.composer,
-                          durationMs: track.durationMs,
-                          qualityChoice: quality,
-                          onProgressUpdate: () => setState(() {}),
-                        );
-                        setState(() {});
+                        await _downloadTrack(track, quality);
                       },
                     )
                   else if (task != null)
@@ -495,28 +547,7 @@ class _DownloadCollectionScreenState extends State<DownloadCollectionScreen> {
                       onPressed: () async {
                         final quality = await showDownloadQualityPicker(context);
                         if (quality == null) return;
-                        DownloadService().startDownload(
-                          trackId: track.id,
-                          title: track.name,
-                          artist: track.artist,
-                          album: track.album,
-                          albumArtist: track.albumArtist,
-                          releaseDate: track.releaseDate,
-                          downloadUrl: track.downloadUrl,
-                          deezerTrackId: track.deezerTrackId,
-                          coverUrl: track.coverUrl ?? widget.coverUrl,
-                          trackNumber: track.trackNumber,
-                          discNumber: track.discNumber,
-                          totalTracks: track.totalTracks,
-                          totalDiscs: track.totalDiscs,
-                          releaseYear: track.releaseYear,
-                          isrc: track.isrc,
-                          composer: track.composer,
-                          durationMs: track.durationMs,
-                          qualityChoice: quality,
-                          onProgressUpdate: () => setState(() {}),
-                        );
-                        setState(() {});
+                        await _downloadTrack(track, quality);
                       },
                     ),
                 ],

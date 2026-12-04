@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:u_player/core/models/library_group.dart';
+import 'package:u_player/core/services/listening_stats/listening_stats_service.dart';
 import 'package:u_player/core/services/player/playback_controller.dart';
 import 'package:u_player/core/services/play_count/play_count_service.dart';
+import 'package:u_player/modules/library/pages/wrapped_screen.dart';
 import 'package:u_player/modules/library/widgets/app_gradient_background.dart';
 import 'package:u_player/modules/library/widgets/label_chip.dart';
 
@@ -15,6 +17,8 @@ class StatsScreen extends StatefulWidget {
 
 class _StatsScreenState extends State<StatsScreen> {
   Map<String, int> _playCounts = {};
+  Map<String, int> _legacyMs = {};
+  Map<String, int> _realMs = {};
   List<SongModel> _songs = [];
   int _viewMode = 0; // 0: Songs, 1: Artists, 2: Albums
   bool _isLoading = true;
@@ -34,8 +38,13 @@ class _StatsScreenState extends State<StatsScreen> {
 
   Future<void> _loadStats() async {
     final counts = await PlayCountService().getAllPlayCounts();
+    final stats = ListeningStatsService.instance;
+    await stats.ensureLoaded();
+    if (!mounted) return;
     setState(() {
       _playCounts = counts;
+      _legacyMs = stats.legacyMs;
+      _realMs = stats.realMs;
       _songs = PlaybackController.instance.songs;
       _isLoading = false;
     });
@@ -43,6 +52,11 @@ class _StatsScreenState extends State<StatsScreen> {
 
   int _getSongPlayCount(SongModel song) {
     return _playCounts[song.id.toString()] ?? 0;
+  }
+
+  int _getSongMs(SongModel song) {
+    final key = song.id.toString();
+    return (_legacyMs[key] ?? 0) + (_realMs[key] ?? 0);
   }
 
   Color _getRankColor(int index) {
@@ -95,8 +109,8 @@ class _StatsScreenState extends State<StatsScreen> {
   }
 
   Widget _buildSongsList() {
-    final playedSongs = _songs.where((s) => _getSongPlayCount(s) > 0).toList();
-    playedSongs.sort((a, b) => _getSongPlayCount(b).compareTo(_getSongPlayCount(a)));
+    final playedSongs = _songs.where((s) => _getSongMs(s) > 0).toList();
+    playedSongs.sort((a, b) => _getSongMs(b).compareTo(_getSongMs(a)));
 
     if (playedSongs.isEmpty) return _buildEmptyState();
 
@@ -105,14 +119,12 @@ class _StatsScreenState extends State<StatsScreen> {
       itemCount: playedSongs.length,
       itemBuilder: (context, index) {
         final song = playedSongs[index];
-        final count = _getSongPlayCount(song);
-        final minutes = (count * (song.duration ?? 0)) ~/ 60000;
         return _buildStatRow(
           index: index,
           title: song.title,
           subtitle: song.artist ?? 'Unknown Artist',
-          count: count,
-          minutes: minutes,
+          count: _getSongPlayCount(song),
+          ms: _getSongMs(song),
           artworkId: song.id,
           artworkType: ArtworkType.AUDIO,
         );
@@ -125,22 +137,21 @@ class _StatsScreenState extends State<StatsScreen> {
     final stats = <_GroupStat>[];
     for (final group in artistGroups) {
       int count = 0;
-      int duration = 0;
+      int ms = 0;
       for (final song in group.songs) {
-        final sc = _getSongPlayCount(song);
-        count += sc;
-        duration += sc * (song.duration ?? 0);
+        count += _getSongPlayCount(song);
+        ms += _getSongMs(song);
       }
-      if (count > 0) {
+      if (ms > 0) {
         stats.add(_GroupStat(
           name: group.name,
           count: count,
-          duration: duration,
+          ms: ms,
           representativeId: group.songs.first.id,
         ));
       }
     }
-    stats.sort((a, b) => b.count.compareTo(a.count));
+    stats.sort((a, b) => b.ms.compareTo(a.ms));
 
     if (stats.isEmpty) return _buildEmptyState();
 
@@ -149,13 +160,12 @@ class _StatsScreenState extends State<StatsScreen> {
       itemCount: stats.length,
       itemBuilder: (context, index) {
         final stat = stats[index];
-        final minutes = stat.duration ~/ 60000;
         return _buildStatRow(
           index: index,
           title: stat.name,
-          subtitle: '$minutes min total',
+          subtitle: '${_formatMinutes(stat.ms)} total',
           count: stat.count,
-          minutes: minutes,
+          ms: stat.ms,
           artworkId: stat.representativeId,
           artworkType: ArtworkType.AUDIO,
         );
@@ -168,22 +178,21 @@ class _StatsScreenState extends State<StatsScreen> {
     final stats = <_GroupStat>[];
     for (final group in albumGroups) {
       int count = 0;
-      int duration = 0;
+      int ms = 0;
       for (final song in group.songs) {
-        final sc = _getSongPlayCount(song);
-        count += sc;
-        duration += sc * (song.duration ?? 0);
+        count += _getSongPlayCount(song);
+        ms += _getSongMs(song);
       }
-      if (count > 0) {
+      if (ms > 0) {
         stats.add(_GroupStat(
           name: group.name,
           count: count,
-          duration: duration,
+          ms: ms,
           representativeId: group.songs.first.id,
         ));
       }
     }
-    stats.sort((a, b) => b.count.compareTo(a.count));
+    stats.sort((a, b) => b.ms.compareTo(a.ms));
 
     if (stats.isEmpty) return _buildEmptyState();
 
@@ -192,13 +201,12 @@ class _StatsScreenState extends State<StatsScreen> {
       itemCount: stats.length,
       itemBuilder: (context, index) {
         final stat = stats[index];
-        final minutes = stat.duration ~/ 60000;
         return _buildStatRow(
           index: index,
           title: stat.name,
-          subtitle: '$minutes min total',
+          subtitle: '${_formatMinutes(stat.ms)} total',
           count: stat.count,
-          minutes: minutes,
+          ms: stat.ms,
           artworkId: stat.representativeId,
           artworkType: ArtworkType.AUDIO,
         );
@@ -211,7 +219,7 @@ class _StatsScreenState extends State<StatsScreen> {
     required String title,
     required String subtitle,
     required int count,
-    required int minutes,
+    required int ms,
     required int artworkId,
     required ArtworkType artworkType,
   }) {
@@ -274,11 +282,11 @@ class _StatsScreenState extends State<StatsScreen> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               Text(
-                '$count plays',
+                _formatMinutes(ms),
                 style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
               ),
               Text(
-                '~$minutes min',
+                '$count plays',
                 style: const TextStyle(color: Colors.white54, fontSize: 12),
               ),
             ],
@@ -296,7 +304,7 @@ class _StatsScreenState extends State<StatsScreen> {
           Icon(Icons.insert_chart_outlined, size: 48, color: Colors.white24),
           SizedBox(height: 16),
           Text(
-            'No play counts yet',
+            'No listening stats yet',
             style: TextStyle(color: Colors.white54, fontSize: 16),
           ),
         ],
@@ -310,11 +318,49 @@ class _StatsScreenState extends State<StatsScreen> {
       child: SafeArea(
         child: Column(
           children: [
-            const Padding(
-              padding: EdgeInsets.only(top: 24, bottom: 8),
-              child: LabelChip(
-                'Stats',
-                style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
+            Padding(
+              padding: const EdgeInsets.only(top: 24, bottom: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  const LabelChip(
+                    'Stats',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const WrappedScreen(),
+                        ),
+                      );
+                    },
+                    icon: const Icon(
+                      Icons.auto_awesome,
+                      color: Colors.amberAccent,
+                      size: 18,
+                    ),
+                    label: const Text(
+                      'Wrapped',
+                      style: TextStyle(color: Colors.amberAccent),
+                    ),
+                    style: TextButton.styleFrom(
+                      backgroundColor: Colors.white.withValues(alpha: 0.08),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 8,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
             _buildToggle(),
@@ -337,13 +383,23 @@ class _StatsScreenState extends State<StatsScreen> {
 class _GroupStat {
   final String name;
   final int count;
-  final int duration;
+  final int ms;
   final int representativeId;
 
   _GroupStat({
     required this.name,
     required this.count,
-    required this.duration,
+    required this.ms,
     required this.representativeId,
   });
+}
+
+String _formatMinutes(int ms) {
+  final minutes = ms ~/ 60000;
+  if (minutes >= 60) {
+    final hours = minutes ~/ 60;
+    final rest = minutes % 60;
+    return rest == 0 ? '$hours h' : '$hours h $rest min';
+  }
+  return '$minutes min';
 }

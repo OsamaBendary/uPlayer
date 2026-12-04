@@ -143,6 +143,11 @@ type extensionRuntime struct {
 	// skipped provider B's challenge and failed outright).
 	verificationMu          sync.Mutex
 	verificationRequiredURL string
+
+	// Deadline of the currently running JS call, used to answer
+	// utils.getResolutionRemainingMs() so extensions can budget retries.
+	resolutionMu       sync.RWMutex
+	resolutionDeadline time.Time
 }
 
 func (r *extensionRuntime) noteVerificationRequired(authURL string) {
@@ -163,6 +168,34 @@ func (r *extensionRuntime) consumeVerificationRequired() string {
 	r.verificationRequiredURL = ""
 	r.verificationMu.Unlock()
 	return url
+}
+
+func (r *extensionRuntime) setResolutionDeadline(deadline time.Time) {
+	r.resolutionMu.Lock()
+	r.resolutionDeadline = deadline
+	r.resolutionMu.Unlock()
+}
+
+func (r *extensionRuntime) clearResolutionDeadline() {
+	r.resolutionMu.Lock()
+	r.resolutionDeadline = time.Time{}
+	r.resolutionMu.Unlock()
+}
+
+func (r *extensionRuntime) resolutionRemainingMs() int64 {
+	r.resolutionMu.RLock()
+	deadline := r.resolutionDeadline
+	r.resolutionMu.RUnlock()
+	if deadline.IsZero() {
+		// No active bounded call: report the default resolution budget so
+		// extensions do not abort waits outside a host invocation.
+		return 60000
+	}
+	remaining := time.Until(deadline).Milliseconds()
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
 }
 
 type privateIPCacheEntry struct {
@@ -592,6 +625,8 @@ func (r *extensionRuntime) RegisterAPIs(vm *goja.Runtime) {
 	if r.manifest != nil && r.manifest.Permissions.File {
 		fileObj := vm.NewObject()
 		fileObj.Set("download", r.fileDownload)
+		fileObj.Set("downloadSegments", r.fileDownloadSegments)
+		fileObj.Set("transformPatternedBlocks", r.fileTransformPatternedBlocks)
 		fileObj.Set("exists", r.fileExists)
 		fileObj.Set("delete", r.fileDelete)
 		fileObj.Set("read", r.fileRead)
@@ -637,6 +672,7 @@ func (r *extensionRuntime) RegisterAPIs(vm *goja.Runtime) {
 	utilsObj.Set("randomUserAgent", r.randomUserAgent)
 	utilsObj.Set("appVersion", r.appVersion)
 	utilsObj.Set("appUserAgent", r.appUserAgent)
+	utilsObj.Set("getResolutionRemainingMs", r.getResolutionRemainingMs)
 	utilsObj.Set("sleep", r.sleep)
 	utilsObj.Set("isDownloadCancelled", r.isDownloadCancelled)
 	utilsObj.Set("isRequestCancelled", r.isRequestCancelled)

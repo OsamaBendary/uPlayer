@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:u_player/core/services/download/download_service.dart';
+import 'package:u_player/core/services/download/downloaded_albums_service.dart';
 import 'package:u_player/core/services/extension/extension_service.dart';
 import 'package:u_player/core/services/go/go_backend_bridge.dart';
 import 'package:u_player/modules/download/pages/download_collection_screen.dart';
+import 'package:u_player/modules/download/pages/downloaded_albums_screen.dart';
 import 'package:u_player/modules/download/widgets/download_quality_picker.dart';
 import 'package:u_player/modules/library/widgets/app_gradient_background.dart';
 import 'package:u_player/modules/library/widgets/label_chip.dart';
@@ -20,7 +23,11 @@ class DownloadScreen extends StatefulWidget {
 
 class _DownloadScreenState extends State<DownloadScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocus = FocusNode();
   SearchCategory _selectedCategory = SearchCategory.tracks;
+
+  static const String _recentSearchesKey = 'download_recent_searches_v1';
+  List<String> _recentSearches = [];
 
   List<SearchResultTrack> _trackResults = [];
   List<SearchResultAlbum> _albumResults = [];
@@ -50,18 +57,65 @@ class _DownloadScreenState extends State<DownloadScreen> {
     // awaited call here would block the entire app from showing until every
     // repo fetch resolves or times out.
     unawaited(ExtensionService().init());
+    unawaited(_loadRecentSearches());
+    _searchFocus.addListener(() {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _searchFocus.dispose();
     _searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadRecentSearches() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = prefs.getStringList(_recentSearchesKey) ?? const [];
+    if (!mounted) return;
+    setState(() => _recentSearches = stored);
+  }
+
+  Future<void> _rememberSearch(String query) async {
+    final cleaned = query.trim();
+    if (cleaned.isEmpty) return;
+    final next = [
+      cleaned,
+      ..._recentSearches.where(
+        (item) => item.toLowerCase() != cleaned.toLowerCase(),
+      ),
+    ].take(8).toList();
+    setState(() => _recentSearches = next);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_recentSearchesKey, next);
+  }
+
+  Future<void> _clearRecentSearches() async {
+    setState(() => _recentSearches = []);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_recentSearchesKey);
+  }
+
+  void _resetSearch() {
+    _searchController.clear();
+    setState(() {
+      for (final category in SearchCategory.values) {
+        _hasSearchedFor[category] = false;
+      }
+      _trackResults = [];
+      _albumResults = [];
+      _artistResults = [];
+      _searchError = null;
+      _isSearching = false;
+    });
   }
 
   Future<void> _performSearch() async {
     final query = _searchController.text.trim();
     if (query.isEmpty) return;
 
+    unawaited(_rememberSearch(query));
     FocusScope.of(context).unfocus();
 
     setState(() {
@@ -109,6 +163,20 @@ class _DownloadScreenState extends State<DownloadScreen> {
     ).then((_) {
       if (mounted) setState(() {});
     });
+  }
+
+  void _openDownloadedAlbums() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DownloadedAlbumsScreen()),
+    );
+  }
+
+  void _runRecentSearch(String query) {
+    _searchController.text = query;
+    _searchController.selection =
+        TextSelection.collapsed(offset: query.length);
+    unawaited(_performSearch());
   }
 
   void _showQualitySelector() {
@@ -262,153 +330,432 @@ class _DownloadScreenState extends State<DownloadScreen> {
   @override
   Widget build(BuildContext context) {
     final activeQuality = ExtensionService().selectedQuality;
+    final hasSearched = _hasSearchedFor.values.any((value) => value);
+    final showResults = hasSearched || _isSearching || _searchError != null;
+
     return AppGradientBackground(
       child: SafeArea(
         child: Column(
           children: [
             // Header
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
               child: Row(
                 children: [
                   const Expanded(
                     child: LabelChip(
                       'Search & Download',
-                      style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.bold),
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   // Quality Selector Badge Chip
                   GestureDetector(
                     onTap: _showQualitySelector,
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.amber.withValues(alpha: 0.2),
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.amber.withValues(alpha: 0.4)),
+                        border: Border.all(
+                          color: Colors.amber.withValues(alpha: 0.4),
+                        ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.high_quality_rounded, color: Colors.amberAccent, size: 16),
+                          const Icon(
+                            Icons.high_quality_rounded,
+                            color: Colors.amberAccent,
+                            size: 16,
+                          ),
                           const SizedBox(width: 4),
                           Text(
                             activeQuality.label,
-                            style: const TextStyle(color: Colors.amberAccent, fontSize: 10, fontWeight: FontWeight.bold),
+                            style: const TextStyle(
+                              color: Colors.amberAccent,
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(width: 4),
                   IconButton(
-                    icon: const Icon(Icons.extension_rounded, color: Colors.white, size: 22),
+                    icon: const Icon(
+                      Icons.library_music_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                    tooltip: 'Downloaded albums',
+                    onPressed: _openDownloadedAlbums,
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      Icons.extension_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
                     tooltip: 'Manage Extensions',
                     onPressed: _openExtensionManager,
                   ),
                 ],
               ),
             ),
-            // Search Bar
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+            Expanded(
+              child: showResults
+                  ? _buildSearchMode()
+                  : _buildLandingMode(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Initial state: the search bar sits in the vertical middle of the screen
+  /// so it is immediately reachable, with recent searches right underneath.
+  Widget _buildLandingMode() {
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 120),
+      child: Column(
+        children: [
+          const SizedBox(height: 48),
+          Container(
+            width: 84,
+            height: 84,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF7B2FF7), Color(0xFF3A0CA3)],
+              ),
+              borderRadius: BorderRadius.circular(28),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF7B2FF7).withValues(alpha: 0.35),
+                  blurRadius: 28,
+                  offset: const Offset(0, 12),
                 ),
-                child: TextField(
-                  controller: _searchController,
-                  style: const TextStyle(color: Colors.white),
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => _performSearch(),
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: 'Search songs, artists, or albums...',
-                    hintStyle: const TextStyle(color: Colors.white38),
-                    prefixIcon: const Icon(Icons.search_rounded, color: Colors.white54),
-                    suffixIcon: _searchController.text.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded, color: Colors.white54),
-                            onPressed: () {
-                              _searchController.clear();
-                              setState(() {});
-                            },
-                          )
-                        : IconButton(
-                            icon: const Icon(Icons.arrow_forward_rounded, color: Colors.white),
-                            onPressed: _performSearch,
-                          ),
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              ],
+            ),
+            child: const Icon(
+              Icons.travel_explore_rounded,
+              color: Colors.white,
+              size: 40,
+            ),
+          ),
+          const SizedBox(height: 22),
+          const Text(
+            'What are we playing next?',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 26,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Search across every installed provider — songs, albums and artists.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white54, fontSize: 13, height: 1.4),
+          ),
+          const SizedBox(height: 28),
+          _buildSearchField(elevated: true),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _buildProviderSelector(),
+          ),
+          if (!GoBackendBridge.instance.isAvailable) ...[
+            const SizedBox(height: 10),
+            _buildBackendBanner(),
+          ],
+          if (_recentSearches.isNotEmpty) ...[
+            const SizedBox(height: 30),
+            _buildRecentSearches(),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchMode() {
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 6),
+          child: _buildSearchField(elevated: false),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _buildProviderSelector(),
+          ),
+        ),
+        if (!GoBackendBridge.instance.isAvailable)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+            child: _buildBackendBanner(),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          child: Row(
+            children: [
+              _buildCategoryChip('Tracks', SearchCategory.tracks),
+              const SizedBox(width: 10),
+              _buildCategoryChip('Albums', SearchCategory.albums),
+              const SizedBox(width: 10),
+              _buildCategoryChip('Artists', SearchCategory.artists),
+            ],
+          ),
+        ),
+        Expanded(
+          child: _isSearching
+              ? const Center(
+                  child: CircularProgressIndicator(color: Colors.white),
+                )
+              : _searchError != null
+                  ? Center(
+                      child: Text(
+                        _searchError!,
+                        style: const TextStyle(color: Colors.redAccent),
+                      ),
+                    )
+                  : _selectedCategory == SearchCategory.tracks
+                      ? _buildTracksList()
+                      : _selectedCategory == SearchCategory.albums
+                          ? _buildAlbumsList()
+                          : _buildArtistsList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSearchField({required bool elevated}) {
+    final focused = _searchFocus.hasFocus;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        gradient: LinearGradient(
+          colors: focused
+              ? const [Color(0xFFF9C74F), Color(0xFFF3722C)]
+              : [
+                  Colors.white.withValues(alpha: 0.18),
+                  Colors.white.withValues(alpha: 0.06),
+                ],
+        ),
+        boxShadow: focused
+            ? [
+                BoxShadow(
+                  color: Colors.amberAccent.withValues(alpha: 0.25),
+                  blurRadius: 22,
+                  offset: const Offset(0, 8),
+                ),
+              ]
+            : null,
+      ),
+      padding: const EdgeInsets.all(1.4),
+      child: Container(
+        decoration: BoxDecoration(
+          color: const Color(0xFF111114).withValues(alpha: 0.96),
+          borderRadius: BorderRadius.circular(17),
+        ),
+        child: TextField(
+          controller: _searchController,
+          focusNode: _searchFocus,
+          style: const TextStyle(color: Colors.white, fontSize: 15),
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _performSearch(),
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            hintText: elevated
+                ? 'Search songs, albums, artists...'
+                : 'Search again...',
+            hintStyle: const TextStyle(color: Colors.white38),
+            prefixIcon: Icon(
+              Icons.search_rounded,
+              color: focused ? Colors.amberAccent : Colors.white54,
+            ),
+            suffixIcon: _searchController.text.isNotEmpty
+                ? IconButton(
+                    icon: const Icon(
+                      Icons.clear_rounded,
+                      color: Colors.white54,
+                    ),
+                    onPressed: _resetSearch,
+                  )
+                : IconButton(
+                    icon: const Icon(
+                      Icons.arrow_forward_rounded,
+                      color: Colors.white,
+                    ),
+                    onPressed: _performSearch,
                   ),
+            border: InputBorder.none,
+            contentPadding: EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: elevated ? 17 : 14,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecentSearches() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.history_rounded, color: Colors.white54, size: 16),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Recent searches',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
             ),
-            // Download Provider Selector
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-              child: _buildProviderSelector(),
+            TextButton(
+              onPressed: _clearRecentSearches,
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white38,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+              ),
+              child: const Text('Clear', style: TextStyle(fontSize: 11)),
             ),
-            // Go backend state banner
-            if (!GoBackendBridge.instance.isAvailable)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final query in _recentSearches)
+              GestureDetector(
+                onTap: () => _runRecentSearch(query),
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 8,
+                  ),
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+                    color: Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white12),
                   ),
                   child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.warning_amber_rounded, color: Colors.redAccent, size: 16),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Go backend off (legacy mode): '
-                          '${GoBackendBridge.instance.lastError.isEmpty ? 'unknown reason' : GoBackendBridge.instance.lastError}',
-                          style: const TextStyle(color: Colors.redAccent, fontSize: 11),
+                      const Icon(
+                        Icons.search_rounded,
+                        color: Colors.white38,
+                        size: 13,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        query,
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 12,
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-            // Category Segmented Control
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Row(
-                children: [
-                  _buildCategoryChip('Tracks', SearchCategory.tracks),
-                  const SizedBox(width: 10),
-                  _buildCategoryChip('Albums', SearchCategory.albums),
-                  const SizedBox(width: 10),
-                  _buildCategoryChip('Artists', SearchCategory.artists),
-                ],
-              ),
-            ),
-            // Results View
-            Expanded(
-              child: _isSearching
-                  ? const Center(child: CircularProgressIndicator(color: Colors.white))
-                  : _searchError != null
-                      ? Center(
-                          child: Text(_searchError!, style: const TextStyle(color: Colors.redAccent)),
-                        )
-                      : _selectedCategory == SearchCategory.tracks
-                          ? _buildTracksList()
-                          : _selectedCategory == SearchCategory.albums
-                              ? _buildAlbumsList()
-                              : _buildArtistsList(),
-            ),
           ],
         ),
+      ],
+    );
+  }
+
+  Widget _buildBackendBanner() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.redAccent.withValues(alpha: 0.15),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.redAccent.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            color: Colors.redAccent,
+            size: 16,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Go backend off (legacy mode): '
+              '${GoBackendBridge.instance.lastError.isEmpty ? 'unknown reason' : GoBackendBridge.instance.lastError}',
+              style: const TextStyle(color: Colors.redAccent, fontSize: 11),
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  Future<void> _downloadSingle(
+    SearchResultTrack track,
+    DownloadQualityChoice quality,
+  ) async {
+    await DownloadService().startDownload(
+      trackId: track.id,
+      title: track.name,
+      artist: track.artist,
+      album: track.album,
+      albumArtist: track.albumArtist,
+      releaseDate: track.releaseDate,
+      downloadUrl: track.downloadUrl,
+      deezerTrackId: track.deezerTrackId,
+      coverUrl: track.coverUrl,
+      trackNumber: track.trackNumber,
+      discNumber: track.discNumber,
+      totalTracks: track.totalTracks,
+      totalDiscs: track.totalDiscs,
+      releaseYear: track.releaseYear,
+      isrc: track.isrc,
+      composer: track.composer,
+      durationMs: track.durationMs,
+      qualityChoice: quality,
+      onProgressUpdate: () {
+        if (mounted) setState(() {});
+      },
+    );
+
+    final task = DownloadService().activeDownloads[track.id];
+    if (task?.isCompleted == true) {
+      await DownloadedAlbumsService.instance.recordTracks(
+        album: track.album,
+        artist: track.albumArtist ?? track.artist,
+        coverUrl: track.coverUrl,
+        totalTracks: track.totalTracks ?? 0,
+        deltaTracks: 1,
+      );
+    }
+    if (mounted) setState(() {});
   }
 
   Widget _buildTracksList() {
@@ -533,27 +880,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                         );
                         if (quality == null) return;
                         DownloadService().activeDownloads.remove(track.id);
-                        DownloadService().startDownload(
-                          trackId: track.id,
-                          title: track.name,
-                          artist: track.artist,
-                          album: track.album,
-                          albumArtist: track.albumArtist,
-                          releaseDate: track.releaseDate,
-                          downloadUrl: track.downloadUrl,
-                          deezerTrackId: track.deezerTrackId,
-                          coverUrl: track.coverUrl,
-                          trackNumber: track.trackNumber,
-                          discNumber: track.discNumber,
-                          totalTracks: track.totalTracks,
-                          totalDiscs: track.totalDiscs,
-                          releaseYear: track.releaseYear,
-                          isrc: track.isrc,
-                          composer: track.composer,
-                          durationMs: track.durationMs,
-                          qualityChoice: quality,
-                          onProgressUpdate: () => setState(() {}),
-                        );
+                        await _downloadSingle(track, quality);
                         setState(() {});
                       },
                     )
@@ -573,27 +900,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       onPressed: () async {
                         final quality = await showDownloadQualityPicker(context);
                         if (quality == null) return;
-                        DownloadService().startDownload(
-                          trackId: track.id,
-                          title: track.name,
-                          artist: track.artist,
-                          album: track.album,
-                          albumArtist: track.albumArtist,
-                          releaseDate: track.releaseDate,
-                          downloadUrl: track.downloadUrl,
-                          deezerTrackId: track.deezerTrackId,
-                          coverUrl: track.coverUrl,
-                          trackNumber: track.trackNumber,
-                          discNumber: track.discNumber,
-                          totalTracks: track.totalTracks,
-                          totalDiscs: track.totalDiscs,
-                          releaseYear: track.releaseYear,
-                          isrc: track.isrc,
-                          composer: track.composer,
-                          durationMs: track.durationMs,
-                          qualityChoice: quality,
-                          onProgressUpdate: () => setState(() {}),
-                        );
+                        await _downloadSingle(track, quality);
                         setState(() {});
                       },
                     ),

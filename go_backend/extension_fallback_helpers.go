@@ -430,3 +430,41 @@ func normalizeExtensionDownloadErrorType(errorType, message string) string {
 	}
 	return normalized
 }
+
+// buildExtensionHostTrack mirrors Mornye's host_track: the normalized track
+// metadata handed to extensions as options.track during checkAvailability and
+// as preparedContext.host_track during download. Extensions use it to avoid a
+// second metadata round-trip.
+func buildExtensionHostTrack(req DownloadRequest, trackID string) map[string]any {
+	return map[string]any{
+		"id":           trackID,
+		"name":         req.TrackName,
+		"artists":      req.ArtistName,
+		"provider_id":  req.Source,
+		"album_name":   req.AlbumName,
+		"album_artist": req.AlbumArtist,
+		"cover_url":    req.CoverURL,
+		"release_date": req.ReleaseDate,
+		"track_number": req.TrackNumber,
+		"total_tracks": req.TotalTracks,
+		"disc_number":  req.DiscNumber,
+		"total_discs":  req.TotalDiscs,
+		"duration_ms":  req.DurationMS,
+		"isrc":         req.ISRC,
+		"genre":        req.Genre,
+		"label":        req.Label,
+		"copyright":    req.Copyright,
+		"composer":     req.Composer,
+	}
+}
+
+// withHostTrack returns a copy of prepared with host_track set, matching
+// Mornye's download-time prepared_context merge.
+func withHostTrack(prepared map[string]any, hostTrack map[string]any) map[string]any {
+	merged := make(map[string]any, len(prepared)+1)
+	for key, value := range prepared {
+		merged[key] = value
+	}
+	merged["host_track"] = hostTrack
+	return merged
+}

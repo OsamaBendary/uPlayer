@@ -449,10 +449,11 @@ func parseExtensionArtistValue(vm *goja.Runtime, value goja.Value) (ExtArtistMet
 func parseExtensionAvailabilityValue(vm *goja.Runtime, value goja.Value) ExtAvailabilityResult {
 	obj := value.ToObject(vm)
 	return ExtAvailabilityResult{
-		Available:    gojaObjectBool(obj, "available"),
-		Reason:       gojaObjectString(obj, "reason"),
-		TrackID:      gojaObjectString(obj, "track_id", "trackId"),
-		SkipFallback: gojaObjectBool(obj, "skip_fallback", "skipFallback"),
+		Available:       gojaObjectBool(obj, "available"),
+		Reason:          gojaObjectString(obj, "reason"),
+		TrackID:         gojaObjectString(obj, "track_id", "trackId"),
+		SkipFallback:    gojaObjectBool(obj, "skip_fallback", "skipFallback"),
+		PreparedContext: gojaObjectInterfaceMap(obj, "prepared_context", "preparedContext"),
 	}
 }
 

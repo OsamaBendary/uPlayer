@@ -1,22 +1,35 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:on_audio_query/on_audio_query.dart';
 import 'package:u_player/core/services/lyrics/lyrics_service.dart';
+import 'package:u_player/core/services/player/playback_controller.dart';
 import 'package:u_player/core/theme/dynamic_gradient_background/dynamic_gradient_background.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
+/// Full-screen lyrics view.
+///
+/// Synced lyrics highlight the current line *and* (when the source has
+/// enhanced LRC word timings) the current word, karaoke style. Tapping any
+/// line seeks playback to that line — tapping a word inside the active line
+/// seeks to that exact word.
 class LyricsScreen extends StatefulWidget {
   final SongModel song;
   final String heroTag;
 
-  /// Stream providing audio playback progress to power auto-scrolling
+  /// Stream providing audio playback progress to power auto-scrolling.
   final Stream<Duration>? positionStream;
+
+  /// Seek callback supplied by the player screen. Falls back to the shared
+  /// playback controller when omitted.
+  final ValueChanged<Duration>? onSeek;
 
   const LyricsScreen({
     super.key,
     required this.song,
     required this.heroTag,
     this.positionStream,
+    this.onSeek,
   });
 
   @override
@@ -32,6 +45,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
   List<LyricLine> _syncedLyrics = [];
   // -1 means "no line active yet" — avoids highlighting line 0 prematurely.
   int _currentActiveLyricIndex = -1;
+  int _currentWordIndex = -1;
 
   @override
   void initState() {
@@ -40,16 +54,18 @@ class _LyricsScreenState extends State<LyricsScreen> {
   }
 
   void _fetchLyrics() {
-    _lyricsFuture = _lyricsService.fetchLyrics(
-      title: widget.song.title,
-      artist: widget.song.artist ?? '',
-      album: widget.song.album,
-      duration: Duration(milliseconds: widget.song.duration ?? 0),
-    ).then((result) {
+    _lyricsFuture = _lyricsService
+        .fetchLyrics(
+          title: widget.song.title,
+          artist: widget.song.artist ?? '',
+          album: widget.song.album,
+          duration: Duration(milliseconds: widget.song.duration ?? 0),
+          filePath: widget.song.data,
+        )
+        .then((result) {
       // Guard against the widget being disposed while this future was in flight.
       if (!mounted) return result;
 
-      // If we have synced lyrics, store them and listen to playback position
       if (result != null && result.hasSynced) {
         _syncedLyrics = result.synced!;
         _listenToAudioPosition();
@@ -59,14 +75,14 @@ class _LyricsScreenState extends State<LyricsScreen> {
   }
 
   void _listenToAudioPosition() {
-    if (widget.positionStream == null) return;
+    final stream = widget.positionStream ??
+        PlaybackController.instance.audioPlayer.positionStream;
 
-    _positionSubscription = widget.positionStream!.listen((position) {
-      // Guard: don't touch state after dispose.
+    _positionSubscription = stream.listen((position) {
       if (!mounted || _syncedLyrics.isEmpty) return;
 
-      int newIndex = -1;
-      for (int i = 0; i < _syncedLyrics.length; i++) {
+      var newIndex = -1;
+      for (var i = 0; i < _syncedLyrics.length; i++) {
         if (position >= _syncedLyrics[i].time) {
           newIndex = i;
         } else {
@@ -74,22 +90,39 @@ class _LyricsScreenState extends State<LyricsScreen> {
         }
       }
 
-      // Scroll and highlight only when the active line index actually changes
-      if (newIndex != -1 && newIndex != _currentActiveLyricIndex) {
-        setState(() {
-          _currentActiveLyricIndex = newIndex;
-        });
+      final newWordIndex = newIndex >= 0
+          ? _syncedLyrics[newIndex].wordIndexAt(position)
+          : -1;
 
-        if (_itemScrollController.isAttached) {
-          _itemScrollController.scrollTo(
-            index: _currentActiveLyricIndex,
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeOutCubic,
-            alignment: 0.4, // Keeps active line slightly above center
-          );
-        }
+      if (newIndex == _currentActiveLyricIndex &&
+          newWordIndex == _currentWordIndex) {
+        return;
+      }
+
+      final lineChanged = newIndex != _currentActiveLyricIndex;
+      setState(() {
+        _currentActiveLyricIndex = newIndex;
+        _currentWordIndex = newWordIndex;
+      });
+
+      if (lineChanged && newIndex != -1 && _itemScrollController.isAttached) {
+        _itemScrollController.scrollTo(
+          index: newIndex,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          alignment: 0.4, // Keeps active line slightly above center
+        );
       }
     });
+  }
+
+  void _seekTo(Duration position) {
+    final onSeek = widget.onSeek;
+    if (onSeek != null) {
+      onSeek(position);
+    } else {
+      PlaybackController.instance.audioPlayer.seek(position);
+    }
   }
 
   @override
@@ -129,7 +162,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
                       child: Material(
                         color: Colors.transparent,
                         child: IconButton(
-                          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white, size: 32),
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded,
+                              color: Colors.white, size: 32),
                           onPressed: () => Navigator.of(context).pop(),
                         ),
                       ),
@@ -161,6 +195,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
                         ],
                       ),
                     ),
+                    const Icon(Icons.touch_app_rounded,
+                        color: Colors.white38, size: 18),
                   ],
                 ),
               ),
@@ -169,13 +205,17 @@ class _LyricsScreenState extends State<LyricsScreen> {
               Expanded(
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onVerticalDragEnd: (details) => _handleVerticalDragEnd(context, details),
-                  onHorizontalDragEnd: (details) => _handleHorizontalDragEnd(context, details),
+                  onVerticalDragEnd: (details) =>
+                      _handleVerticalDragEnd(context, details),
+                  onHorizontalDragEnd: (details) =>
+                      _handleHorizontalDragEnd(context, details),
                   child: FutureBuilder<LyricsResult?>(
                     future: _lyricsFuture,
                     builder: (context, snapshot) {
                       if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const Center(child: CircularProgressIndicator(color: Colors.white));
+                        return const Center(
+                          child: CircularProgressIndicator(color: Colors.white),
+                        );
                       }
 
                       final result = snapshot.data;
@@ -185,7 +225,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
                         return const Center(
                           child: Text(
                             'No lyrics found for this track',
-                            style: TextStyle(color: Colors.white54, fontSize: 16),
+                            style: TextStyle(
+                                color: Colors.white54, fontSize: 16),
                           ),
                         );
                       }
@@ -194,7 +235,8 @@ class _LyricsScreenState extends State<LyricsScreen> {
                       if (result.hasSynced) {
                         return ScrollablePositionedList.builder(
                           physics: const BouncingScrollPhysics(),
-                          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 100),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 28, vertical: 100),
                           itemCount: _syncedLyrics.length,
                           itemScrollController: _itemScrollController,
                           itemBuilder: (context, index) {
@@ -202,19 +244,35 @@ class _LyricsScreenState extends State<LyricsScreen> {
                             final isActive = index == _currentActiveLyricIndex;
 
                             return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 12.0),
-                              child: AnimatedDefaultTextStyle(
-                                duration: const Duration(milliseconds: 250),
-                                style: TextStyle(
-                                  color: isActive ? Colors.white : Colors.white38,
-                                  fontSize: isActive ? 24 : 20,
-                                  height: 1.5,
-                                  fontWeight: isActive ? FontWeight.bold : FontWeight.w500,
-                                  letterSpacing: 0.5,
-                                ),
-                                child: Text(
-                                  line.text,
-                                  textAlign: TextAlign.center,
+                              padding:
+                                  const EdgeInsets.symmetric(vertical: 12.0),
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: () => _seekTo(line.time),
+                                child: AnimatedDefaultTextStyle(
+                                  duration: const Duration(milliseconds: 250),
+                                  style: TextStyle(
+                                    color:
+                                        isActive ? Colors.white : Colors.white38,
+                                    fontSize: isActive ? 24 : 20,
+                                    height: 1.5,
+                                    fontWeight: isActive
+                                        ? FontWeight.bold
+                                        : FontWeight.w500,
+                                    letterSpacing: 0.5,
+                                  ),
+                                  child: line.hasWordTiming
+                                      ? _buildWordLine(
+                                          line,
+                                          isActive: isActive,
+                                          activeWord: isActive
+                                              ? _currentWordIndex
+                                              : -1,
+                                        )
+                                      : Text(
+                                          line.text,
+                                          textAlign: TextAlign.center,
+                                        ),
                                 ),
                               ),
                             );
@@ -222,10 +280,11 @@ class _LyricsScreenState extends State<LyricsScreen> {
                         );
                       }
 
-                      // 3. CASE B: Plain (Unsynced) Lyrics Fallback -> Standard ScrollView
+                      // 3. CASE B: Plain (Unsynced) Lyrics Fallback
                       return SingleChildScrollView(
                         physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 28, vertical: 20),
                         child: Text(
                           result.plain ?? '',
                           textAlign: TextAlign.center,
@@ -246,6 +305,47 @@ class _LyricsScreenState extends State<LyricsScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _buildWordLine(
+    LyricLine line, {
+    required bool isActive,
+    required int activeWord,
+  }) {
+    if (!isActive) {
+      return Text(line.text, textAlign: TextAlign.center);
+    }
+
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (var i = 0; i < line.words.length; i++)
+            WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _seekTo(line.words[i].time),
+                child: Text(
+                  line.words[i].text,
+                  style: TextStyle(
+                    color: i < activeWord
+                        ? Colors.white70
+                        : i == activeWord
+                            ? Colors.amberAccent
+                            : Colors.white38,
+                    fontSize: 24,
+                    height: 1.5,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 0.5,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+      textAlign: TextAlign.center,
     );
   }
 }

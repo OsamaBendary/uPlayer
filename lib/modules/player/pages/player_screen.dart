@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/svg.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:marquee/marquee.dart';
-import 'package:on_audio_query/on_audio_query.dart';
 import 'package:u_player/core/services/player/playback_controller.dart';
 import 'package:u_player/core/services/player/artwork_style_preference.dart';
 import 'package:u_player/core/services/player/seekbar_preference.dart';
@@ -648,6 +647,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                                                           positionStream: _controller
                                                                               .audioPlayer
                                                                               .positionStream,
+                                                                          onSeek: (position) =>
+                                                                              _controller.audioPlayer.seek(position),
                                                                         ),
                                                                     transitionsBuilder:
                                                                         (
@@ -826,6 +827,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                                                         positionStream: _controller
                                                                             .audioPlayer
                                                                             .positionStream,
+                                                                        onSeek: (position) =>
+                                                                            _controller.audioPlayer.seek(position),
                                                                       ),
                                                                   transitionsBuilder:
                                                                       (

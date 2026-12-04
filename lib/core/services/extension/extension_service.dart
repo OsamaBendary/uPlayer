@@ -63,9 +63,23 @@ class DownloadQualityChoice {
   }
 }
 
-/// Official community registry so the store works out of the box,
-/// mirroring SpotiFLaC's own default store.
-const String kOfficialExtensionRepo = 'https://github.com/zarzet/SpotiFLAC-Extension';
+/// Official Mornye extension registry so the store works out of the box.
+const String kOfficialExtensionRepo =
+    'https://github.com/mornyeapp/Mornye-Extension';
+
+/// Legacy registry URLs from before the SpotiFLAC → Mornye rename. Saved
+/// preferences are migrated to [kOfficialExtensionRepo] on startup.
+const List<String> kLegacyExtensionRepos = [
+  'https://github.com/zarzet/SpotiFLAC-Extension',
+  'https://github.com/spotiflacapp/SpotiFLAC-Extension',
+];
+
+bool isLegacyExtensionRepo(String url) {
+  final normalized = url.trim().replaceAll(RegExp(r'/+$'), '').toLowerCase();
+  return kLegacyExtensionRepos.any(
+    (legacy) => legacy.toLowerCase() == normalized,
+  );
+}
 
 class ExtensionManifest {
   final String id;
@@ -435,6 +449,27 @@ class ExtensionService {
     try {
       final prefs = await SharedPreferences.getInstance();
       repoUrls = prefs.getStringList(_prefRepoUrlsKey) ?? [];
+
+      // Migrate SpotiFLAC-era registry URLs to the renamed Mornye registry
+      // and seed the official repo when nothing is configured.
+      final migrated = <String>[];
+      var reposChanged = false;
+      for (final url in repoUrls) {
+        final next = isLegacyExtensionRepo(url) ? kOfficialExtensionRepo : url;
+        if (next != url) reposChanged = true;
+        if (!migrated.contains(next)) migrated.add(next);
+      }
+      if (migrated.isEmpty) {
+        migrated.add(kOfficialExtensionRepo);
+        reposChanged = true;
+      }
+      if (reposChanged || migrated.length != repoUrls.length) {
+        repoUrls = migrated;
+        await prefs.setStringList(_prefRepoUrlsKey, repoUrls);
+      } else {
+        repoUrls = migrated;
+      }
+
       final extRaw = prefs.getStringList(_prefExtensionsKey) ?? [];
       final cached =
           extRaw.map((e) => ExtensionManifest.fromJson(jsonDecode(e))).toList();

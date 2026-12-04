@@ -327,6 +327,7 @@ func TestExtensionDownloadUsesIsolatedRuntimeForConcurrentCalls(t *testing.T) {
 				filepath.Join(outputDir, fmt.Sprintf("track-%d.flac", i)),
 				"",
 				nil,
+				nil,
 			)
 			if err != nil {
 				errs <- err

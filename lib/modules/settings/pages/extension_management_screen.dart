@@ -36,7 +36,7 @@ class _ExtensionManagementScreenState extends State<ExtensionManagementScreen> {
   }
 
   static const String _officialRepoUrl =
-      'https://github.com/spotiflacapp/SpotiFLAC-Extension';
+      'https://github.com/mornyeapp/Mornye-Extension';
 
   Future<void> _openOfficialRepo() async {
     final launched = await launchUrl(
@@ -64,8 +64,8 @@ class _ExtensionManagementScreenState extends State<ExtensionManagementScreen> {
 
   void _showAddRepoDialog() {
     if (_urlController.text.isEmpty && ExtensionService().repoUrls.isEmpty) {
-      // Seed the official SpotiFLaC extension registry so the store works
-      // out of the box (Tidal/Qobuz/... providers).
+      // Seed the official Mornye extension registry so the store works out of
+      // the box (Tidal/Qobuz/... providers).
       _urlController.text = kOfficialExtensionRepo;
     }
     showDialog(

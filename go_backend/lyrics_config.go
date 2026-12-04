@@ -87,10 +87,10 @@ func appUserAgent() string {
 	version := GetAppVersion()
 
 	if version == "" {
-		return "SpotiFLAC-Mobile"
+		return "Mornye"
 	}
 
-	return "SpotiFLAC-Mobile/" + version
+	return "Mornye/" + version
 }
 
 type LyricsFetchOptions struct {
@@ -105,8 +105,10 @@ var defaultLyricsFetchOptions = LyricsFetchOptions{
 	IncludeTranslationNetease:  false,
 	IncludeRomanizationNetease: false,
 	MultiPersonWordByWord:      true,
-	AppleElrcWordSync:          false,
-	MusixmatchLanguage:         "",
+	// Word-level timing drives the karaoke-style lyric view, so ask providers
+	// for enhanced (ELRC) timings by default.
+	AppleElrcWordSync:  true,
+	MusixmatchLanguage: "",
 }
 
 var instrumentalTrackPattern = regexp.MustCompile(`(?i)(?:^|[\s\[(\-])(?:instrumental|inst\.?)(?:[\s\])]|$)`)

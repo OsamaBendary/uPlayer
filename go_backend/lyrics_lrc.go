@@ -211,7 +211,7 @@ func msToLRCTimestampInline(ms int64) string {
 }
 
 // extractLyricsSourceFromLRC reads the provider recorded in the LRC [by:] tag,
-// e.g. "[by:SpotiFLAC-Mobile (source: LRCLIB)]". Returns "" when absent.
+// e.g. "[by:uPlayer (source: LRCLIB)]". Returns "" when absent.
 const lrcSourceMarker = "(source: "
 
 func lyricsSourceUsesPaxsenix(source string) bool {
@@ -258,9 +258,9 @@ func convertToLRCWithMetadata(lyrics *LyricsResponse, trackName, artistName stri
 	if source == "" {
 		source = strings.TrimSpace(lyrics.Provider)
 	}
-	credit := "SpotiFLAC-Mobile"
+	credit := "uPlayer"
 	if lyricsSourceUsesPaxsenix(source) {
-		credit = "SpotiFLAC-Mobile via Paxsenix API"
+		credit = "uPlayer via Paxsenix API"
 	}
 	if source == "" {
 		builder.WriteString(fmt.Sprintf("[by:%s]\n", credit))

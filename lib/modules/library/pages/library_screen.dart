@@ -307,6 +307,7 @@ class _ArtistsTabViewState extends State<_ArtistsTabView> with AutomaticKeepAliv
                             artworkSongId: widget.songs.first.id,
                             heroArtTag: 'all-songs-art',
                             heroTitleTag: 'all-songs-title',
+                            enableSorting: true,
                           ),
                         ),
                       );
@@ -457,6 +458,7 @@ class _AlbumsTabViewState extends State<_AlbumsTabView> with AutomaticKeepAliveC
                                 artworkSongId: widget.songs.first.id,
                                 heroArtTag: 'all-songs-art',
                                 heroTitleTag: 'all-songs-title',
+                                enableSorting: true,
                               ),
                             ),
                           );

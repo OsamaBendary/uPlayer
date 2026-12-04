@@ -7,6 +7,13 @@ import (
 	"time"
 )
 
+func preparedContextFromAvailability(availability *ExtAvailabilityResult) map[string]any {
+	if availability == nil {
+		return nil
+	}
+	return availability.PreparedContext
+}
+
 // attemptExtensionDownload runs a single provider.Download attempt: builds the
 // output path, reports progress, and on success assembles the full
 // DownloadResponse (overlay, request fallbacks, optional title/artist/composer
@@ -21,6 +28,7 @@ func attemptExtensionDownload(
 	provider *extensionProviderWrapper,
 	trackID, quality, providerLabel string,
 	applyTitleFallback bool,
+	preparedContext map[string]any,
 	lastErr *error,
 	lastErrType *string,
 	lastRetryAfterSeconds *int,
@@ -46,8 +54,9 @@ func attemptExtensionDownload(
 	if req.ItemID != "" {
 		SetItemPreparingStage(req.ItemID, "resolving_stream")
 	}
+	preparedContext = withHostTrack(preparedContext, buildExtensionHostTrack(req, trackID))
 
-	result, err := provider.Download(trackID, quality, outputPath, req.ItemID, func(percent int) {
+	result, err := provider.Download(trackID, quality, outputPath, req.ItemID, preparedContext, func(percent int) {
 		if req.ItemID != "" {
 			normalized := float64(percent) / 100.0
 			if normalized < 0 {
@@ -212,6 +221,7 @@ func attemptVerifiedResumeBeforeMetadata(
 			req.QobuzID,
 			req.DurationMS,
 			req.ItemID,
+			buildExtensionHostTrack(req, ""),
 		)
 		if shouldAbortCancelledFallback(req.ItemID, err) {
 			return nil, true
@@ -239,6 +249,7 @@ func attemptVerifiedResumeBeforeMetadata(
 	var lastErr error
 	var lastErrType string
 	var lastRetryAfterSeconds int
+	var preparedContext = preparedContextFromAvailability(availability)
 	resp, cancelled := attemptExtensionDownload(
 		req,
 		ext,
@@ -247,6 +258,7 @@ func attemptVerifiedResumeBeforeMetadata(
 		req.Quality,
 		selectedProvider,
 		strings.EqualFold(sourceProvider, selectedProvider),
+		preparedContext,
 		&lastErr,
 		&lastErrType,
 		&lastRetryAfterSeconds,
@@ -396,7 +408,7 @@ func DownloadWithExtensionFallback(req DownloadRequest) (*DownloadResponse, erro
 		ext, err := extManager.GetExtension(req.Source)
 		if err == nil && ext.Enabled && ext.Error == "" && ext.Manifest.IsDownloadProvider() {
 			provider := newExtensionProviderWrapper(ext)
-			availability, availErr := provider.CheckAvailabilityForItemID(req.ISRC, req.TrackName, req.ArtistName, req.SpotifyID, req.DeezerID, req.TidalID, req.QobuzID, req.DurationMS, req.ItemID)
+			availability, availErr := provider.CheckAvailabilityForItemID(req.ISRC, req.TrackName, req.ArtistName, req.SpotifyID, req.DeezerID, req.TidalID, req.QobuzID, req.DurationMS, req.ItemID, buildExtensionHostTrack(req, resolvePreferredTrackIDForExtension(ext, req, "")))
 			if shouldAbortCancelledFallback(req.ItemID, availErr) {
 				return nil, ErrDownloadCancelled
 			}
@@ -540,7 +552,7 @@ func DownloadWithExtensionFallback(req DownloadRequest) (*DownloadResponse, erro
 
 			GoLog("[DownloadWithExtensionFallback] Downloading from source extension with trackID: %s (stopProviderFallback: %v)\n", trackID, stopProviderFallback)
 
-			resp, cancelledOuter := attemptExtensionDownload(req, ext, provider, trackID, req.Quality, req.Source, true, &lastErr, &lastErrType, &lastRetryAfterSeconds)
+			resp, cancelledOuter := attemptExtensionDownload(req, ext, provider, trackID, req.Quality, req.Source, true, preparedContextFromAvailability(sourceExtensionAvailability), &lastErr, &lastErrType, &lastRetryAfterSeconds)
 			if cancelledOuter {
 				return nil, ErrDownloadCancelled
 			}
@@ -633,7 +645,7 @@ func DownloadWithExtensionFallback(req DownloadRequest) (*DownloadResponse, erro
 
 			provider := newExtensionProviderWrapper(ext)
 
-			availability, err := provider.CheckAvailabilityForItemID(req.ISRC, req.TrackName, req.ArtistName, req.SpotifyID, req.DeezerID, req.TidalID, req.QobuzID, req.DurationMS, req.ItemID)
+			availability, err := provider.CheckAvailabilityForItemID(req.ISRC, req.TrackName, req.ArtistName, req.SpotifyID, req.DeezerID, req.TidalID, req.QobuzID, req.DurationMS, req.ItemID, buildExtensionHostTrack(req, resolvePreferredTrackIDForExtension(ext, req, "")))
 			if shouldAbortCancelledFallback(req.ItemID, err) {
 				return nil, ErrDownloadCancelled
 			}
@@ -685,7 +697,7 @@ func DownloadWithExtensionFallback(req DownloadRequest) (*DownloadResponse, erro
 				}
 			}
 
-			resp, cancelledOuter := attemptExtensionDownload(req, ext, provider, availability.TrackID, fallbackQuality, providerID, false, &lastErr, &lastErrType, &lastRetryAfterSeconds)
+			resp, cancelledOuter := attemptExtensionDownload(req, ext, provider, availability.TrackID, fallbackQuality, providerID, false, availability.PreparedContext, &lastErr, &lastErrType, &lastRetryAfterSeconds)
 			if cancelledOuter {
 				return nil, ErrDownloadCancelled
 			}

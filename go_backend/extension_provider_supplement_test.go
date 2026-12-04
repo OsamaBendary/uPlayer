@@ -66,7 +66,7 @@ func TestExtensionProviderWrapperFullSurface(t *testing.T) {
 	}
 
 	progress := []int{}
-	download, err := provider.Download("track-1", "LOSSLESS", filepath.Join(t.TempDir(), "song.flac"), "", func(percent int) {
+	download, err := provider.Download("track-1", "LOSSLESS", filepath.Join(t.TempDir(), "song.flac"), "", nil, func(percent int) {
 		progress = append(progress, percent)
 	})
 	if err != nil {
